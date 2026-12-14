@@ -2,6 +2,8 @@
 
 [Русский](README.md) | English
 
+[Telegram channel](https://t.me/ArchTeamAI) · [X (Twitter)](https://x.com/askid_mobile)
+
 **A local inference server built with Rust and CUDA: a single `yforge` binary, GGUF models, OpenAI and Anthropic APIs, and optimizations for long contexts and concurrent requests.**
 
 Yttri Forge is being developed as a CUDA engine for Windows and Linux, designed to run language models on NVIDIA GPUs, including the RTX 3060 12 GB. This repository contains the engine and weight converter. The `yforge` HTTP server is built from the separate [qwen36-server](https://github.com/askidmobile/qwen36-server) repository.
