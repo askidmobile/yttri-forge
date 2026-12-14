@@ -2,6 +2,8 @@
 
 Русский | [English](README.en.md)
 
+[Telegram-канал](https://t.me/ArchTeamAI) · [X (Twitter)](https://x.com/askid_mobile)
+
 **Сервер локального инференса на Rust и CUDA: один бинарь `yforge`, GGUF-модели, API OpenAI и Anthropic, оптимизация длинного контекста и параллельных запросов.**
 
 Yttri Forge развивается как CUDA-движок для Windows и Linux, ориентированный на запуск языковых моделей на NVIDIA GPU, в том числе RTX 3060 12 ГБ. Здесь находятся движок и конвертер весов. HTTP-сервер `yforge` собирается из отдельного репозитория [qwen36-server](https://github.com/askidmobile/qwen36-server).
