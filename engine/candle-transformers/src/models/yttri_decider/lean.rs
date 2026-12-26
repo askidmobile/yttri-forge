@@ -289,12 +289,17 @@ impl Lean {
 
     /// Логиты всех голов подряд в `out`. Вход уже проверен (`YttriDecider::forward`): 1 ≤ L, id < vocab, pad_id + L < positions.
     /// Вызовы из нескольких потоков идут параллельно: у каждого своё рабочее пространство, общего замка на вычисление нет.
-    pub(super) fn forward(&self, ids: &[u32], out: &mut [f32]) -> Result<()> {
+    pub(super) fn forward(
+        &self,
+        ids: &[u32],
+        out: &mut [f32],
+        observe: impl FnMut(usize, &[f32]),
+    ) -> Result<()> {
         // Буферы целиком перезаписываются на каждом проходе, поэтому пространство после ошибки годится как есть; после паники
         // оно просто не возвращается в список (замок при этом не держится, отравиться ему нечем).
         let popped = self.ws.lock().unwrap_or_else(|e| e.into_inner()).pop();
         let mut ws = popped.unwrap_or_else(Ws::new);
-        let r = self.forward_with(&mut ws, ids, out);
+        let r = self.forward_with(&mut ws, ids, out, observe);
         let mut spare = self.ws.lock().unwrap_or_else(|e| e.into_inner());
         if spare.len() < SPARE_WS {
             spare.push(ws);
@@ -302,7 +307,13 @@ impl Lean {
         r
     }
 
-    fn forward_with(&self, ws: &mut Ws, ids: &[u32], out: &mut [f32]) -> Result<()> {
+    fn forward_with(
+        &self,
+        ws: &mut Ws,
+        ids: &[u32],
+        out: &mut [f32],
+        mut observe: impl FnMut(usize, &[f32]),
+    ) -> Result<()> {
         let (l, hid, isa, eps) = (ids.len(), self.hid, self.isa, self.eps);
         ws.ensure(self, l);
 
@@ -340,6 +351,8 @@ impl Lean {
                 self.layer_cls(ly, l, ws);
             } else {
                 self.layer_full(ly, l, ws);
+                // До перезаписи x следующим слоем. Обычный forward подставляет пустую функцию.
+                observe(li + 1, &ws.x[..l * hid]);
             }
         }
 

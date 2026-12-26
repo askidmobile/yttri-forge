@@ -2,7 +2,7 @@
 //! `out_proj(tanh(dense(h[0])))` по вопросам реестра, веса — GGUF `yttri-decider` (Q8_0 + F32).
 //!
 //! Контракт файла, позиций и границ входа — `docs/integration-yttri.md` §10 в yttri-decider. Здесь живёт Rust-реализация
-//! для Windows и Linux; на macOS ту же модель считает Swift-сайдкар MLX. Модуль исполняется в процессе вызывающего
+//! для macOS, Windows и Linux. Модуль исполняется в процессе вызывающего
 //! (как e5 и реранкер), сайдкар yforge для него не используется (BD-009).
 //!
 //! ```no_run
@@ -65,6 +65,14 @@ pub use gguf::DeciderConfig;
 enum Engine {
     Lean(Box<lean::Lean>),
     Tensor(tensor::TensorPath),
+}
+
+/// Результат одного прохода с дополнительной выборкой промежуточных слоёв.
+pub struct DeciderWithMeans {
+    /// Те же головы и тот же порядок, что в [`YttriDecider::forward`].
+    pub logits: Vec<Vec<f32>>,
+    /// По вектору ширины `hidden` на запрошенный слой, в порядке номеров слоёв.
+    pub means: Vec<Vec<f32>>,
 }
 
 /// Загруженный decider: веса, конфигурация и вычислитель под выбранное устройство.
@@ -141,6 +149,62 @@ impl YttriDecider {
 
     /// Логиты по головам (порядок — [`outputs`](Self::outputs)) для одного входа `ids` (B = 1).
     pub fn forward(&self, ids: &[u32]) -> Result<Vec<Vec<f32>>> {
+        self.forward_inner(ids, |_, _| {})
+    }
+
+    /// Логиты и средние по отмеченным токенам за один проход CPU (T-750, combined).
+    /// Маска относится к исходным id и не меняет внимание. Номера слоёв начинаются
+    /// с единицы и строго возрастают. Последний слой вычисляет только CLS.
+    pub fn forward_with_layer_means(
+        &self,
+        ids: &[u32],
+        mask: &[bool],
+        layers: &[usize],
+    ) -> Result<DeciderWithMeans> {
+        if !matches!(self.engine, Engine::Lean(_)) {
+            bail!("yttri_decider: средние промежуточных слоёв доступны только на CPU");
+        }
+        if layers.is_empty()
+            || layers[0] == 0
+            || layers[layers.len() - 1] >= self.cfg.layers
+            || layers.windows(2).any(|p| p[0] >= p[1])
+        {
+            bail!("yttri_decider: неверные номера промежуточных слоёв");
+        }
+        let count = mask.iter().filter(|&&x| x).count();
+        if mask.len() != ids.len() || count == 0 {
+            bail!("yttri_decider: маска токенов пуста или не совпадает с длиной входа");
+        }
+        let mut means = Vec::with_capacity(layers.len());
+        let width = self.cfg.hidden;
+        let logits = self.forward_inner(ids, |number, hidden| {
+            if layers.get(means.len()) != Some(&number) {
+                return;
+            }
+            let mut mean = vec![0f32; width];
+            for (row, &take) in hidden.chunks_exact(width).zip(mask) {
+                if take {
+                    for (acc, x) in mean.iter_mut().zip(row) {
+                        *acc += x;
+                    }
+                }
+            }
+            for x in &mut mean {
+                *x /= count as f32;
+            }
+            means.push(mean);
+        })?;
+        if means.len() != layers.len() || !means.iter().flatten().all(|v| v.is_finite()) {
+            bail!("yttri_decider: неверный результат усреднения слоёв");
+        }
+        Ok(DeciderWithMeans { logits, means })
+    }
+
+    fn forward_inner(
+        &self,
+        ids: &[u32],
+        observe: impl FnMut(usize, &[f32]),
+    ) -> Result<Vec<Vec<f32>>> {
         let cfg = &self.cfg;
         if ids.is_empty() {
             bail!("yttri_decider: пустой вход");
@@ -159,7 +223,7 @@ impl YttriDecider {
         }
         let mut flat = vec![0f32; cfg.total_outputs()];
         match &self.engine {
-            Engine::Lean(m) => m.forward(ids, &mut flat)?,
+            Engine::Lean(m) => m.forward(ids, &mut flat, observe)?,
             Engine::Tensor(m) => m.forward(ids, &mut flat)?,
         }
         if !flat.iter().all(|v| v.is_finite()) {
