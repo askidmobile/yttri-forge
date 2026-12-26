@@ -1219,3 +1219,42 @@ fn cuda_matches_the_reference_and_cpu() {
     );
     assert!(gpu.resident_bytes() > 0);
 }
+
+#[test]
+fn intermediate_means_are_masked_and_preserve_logits() {
+    let m = load_cpu();
+    let ids = [0, 42, 70, 2];
+    let run = |mask: &[bool]| m.forward_with_layer_means(&ids, mask, &[1]).unwrap();
+    let left = run(&[false, true, false, false]);
+    let right = run(&[false, false, true, false]);
+    let both = run(&[false, true, true, false]);
+    assert_eq!(both.logits, m.forward(&ids).unwrap());
+    assert_eq!(both.means.len(), 1);
+    assert_eq!(both.means[0].len(), m.config().hidden);
+    assert_ne!(left.means, right.means);
+    for ((a, b), c) in left.means[0]
+        .iter()
+        .zip(&right.means[0])
+        .zip(&both.means[0])
+    {
+        assert!(((a + b) * 0.5 - c).abs() < 1e-5);
+    }
+}
+
+#[test]
+fn intermediate_means_reject_bad_mask_and_last_layer() {
+    let m = load_cpu();
+    let ids = [0, 12, 2];
+    for layers in [&[][..], &[0], &[2], &[1, 1], &[2, 1], &[usize::MAX]] {
+        assert!(m
+            .forward_with_layer_means(&ids, &[true; 3], layers)
+            .is_err());
+    }
+    for mask in [&[true; 2][..], &[true; 4], &[false; 3]] {
+        assert!(m.forward_with_layer_means(&ids, mask, &[1]).is_err());
+    }
+    assert!(m
+        .forward_with_layer_means(&[0, 999, 2], &[true; 3], &[1])
+        .is_err());
+    assert!(m.forward_with_layer_means(&ids, &[true; 3], &[1]).is_ok());
+}
